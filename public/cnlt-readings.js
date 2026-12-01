@@ -43,6 +43,18 @@
   const notice=document.querySelector('#translation-dialog .translation-dialog-note');
   const defaultNotice='兩個譯本均已獲授權使用。';notice.textContent=defaultNotice;
   selection(false);
+  function trimMicahPeaceEnding(passage) {
+    if (!/^彌迦書\s+5:[12][–-]5a$/u.test(passage.label)) return passage;
+    const ending = '他也要成為和平的源頭。';
+    const end = passage.text.indexOf(ending);
+    if (end === -1) throw new Error('Missing Micah 5:5a sentence boundary');
+    return {
+      ...passage,
+      text: passage.text.slice(0, end + ending.length).replace(/ 5 (?=他也要成為和平的源頭。$)/u, ' 5a '),
+      highlights: passage.highlights?.map(record => record.chapter === 5 && record.verse === 5
+        ? {...record, text: ending} : record),
+    };
+  }
   async function refresh() {
     const date=document.documentElement.dataset.activeDate;
     if (!active || !date) return;
@@ -61,6 +73,7 @@
       const data=await response.json();
       if (!active || version!==serial || data.date!==document.documentElement.dataset.activeDate) return;
       for (const kind of ['psalm','old','new']) {
+        data.passages[kind] = data.passages[kind].map(trimMicahPeaceEnding);
         const container=document.getElementById(`${kind}-links`);container.replaceChildren();
         document.getElementById(`${kind}-translation`).textContent='新普及譯本 · 重點節錄';
         const day=readings.find(r=>r.date===date);
