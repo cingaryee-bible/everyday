@@ -577,11 +577,20 @@ export function selectPassage(bible, citation) {
     const normalized = typeof value === "string"
       ? { text: value, displayVerse: String(verse), group: String(verse) }
       : value;
+    // Micah 5:5a ends with the opening sentence about peace, before Assyria.
+    const isMicahPeaceEnding = parsed.book.code === "MIC"
+      && chapter === 5 && verse === 5 && /5a\s*$/i.test(citation);
+    let text = normalized.text;
+    if (isMicahPeaceEnding) {
+      const sentenceEnd = text.indexOf("。");
+      if (sentenceEnd === -1) throw new Error(`Missing Micah 5:5a sentence boundary for ${citation}.`);
+      text = text.slice(0, sentenceEnd + 1);
+    }
     records.push({
       chapter,
       verse,
-      text: normalized.text,
-      displayVerse: normalized.displayVerse ?? String(verse),
+      text,
+      displayVerse: isMicahPeaceEnding ? "5a" : normalized.displayVerse ?? String(verse),
       verseGroup: `${chapter}:${normalized.group ?? verse}`,
     });
   }
