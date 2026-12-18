@@ -12,19 +12,22 @@ on:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
   group: pages
-  cancel-in-progress: true
+  # Let an in-progress production deployment finish before starting another.
+  cancel-in-progress: false
 
 jobs:
-  deploy:
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+  build:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pages: read
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact_id }}
+      artifact_name: ${{ steps.artifact.outputs.name }}
 
     steps:
       - name: Checkout
@@ -45,11 +48,136 @@ jobs:
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5
 
+      - name: Name this publication artifact
+        id: artifact
+        shell: bash
+        run: echo "name=github-pages-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
+
       - name: Upload website
+        id: upload
         uses: actions/upload-pages-artifact@v4
         with:
+          name: ${{ steps.artifact.outputs.name }}
           path: ./public
+          retention-days: 3
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      actions: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
+      - name: Verify publication artifact metadata
+        timeout-minutes: 4
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_ID: ${{ needs.build.outputs.artifact_id }}
+          EXPECTED_NAME: ${{ needs.build.outputs.artifact_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! "$EXPECTED_ID" =~ ^[1-9][0-9]*$ || -z "$EXPECTED_NAME" ]]; then
+            echo "::error::The successful build did not provide a valid artifact ID and name."
+            exit 1
+          fi
+
+          # REST metadata identifies the exact build and detects stale/ambiguous artifacts.
+          # The following download probes separately check the backend used by deploy-pages.
+          for delay in 0 5 10 20 30; do
+            sleep "$delay"
+            if ! result=$(timeout 25s gh api --method GET \
+              "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" \
+              -f name="$EXPECTED_NAME" -f per_page=100); then
+              echo "Artifact metadata API unavailable; retrying within the time limit."
+              continue
+            fi
+
+            count=$(jq -er '.total_count | select(type == "number")' <<< "$result")
+            if [[ "$count" == 0 ]]; then
+              echo "Artifact metadata is not visible yet; retrying."
+              continue
+            fi
+            if [[ "$count" != 1 ]]; then
+              echo "::error::Expected exactly one publication artifact, found $count. Start a new workflow run."
+              exit 1
+            fi
+            if ! jq -e --arg id "$EXPECTED_ID" --arg name "$EXPECTED_NAME" '
+              (.artifacts | length) == 1 and
+              (.artifacts[0].id | tostring) == $id and
+              .artifacts[0].name == $name and
+              .artifacts[0].expired == false
+            ' <<< "$result" > /dev/null; then
+              echo "::error::Publication artifact ID/name mismatch or artifact expired. Start a new workflow run."
+              exit 1
+            fi
+
+            created_at=$(jq -er '.artifacts[0].created_at' <<< "$result")
+            created_seconds=$(date -u -d "$created_at" +%s)
+            age_seconds=$(( $(date -u +%s) - created_seconds ))
+            if (( age_seconds > 86400 )); then
+              echo "::error::This daily-content artifact is more than 24 hours old. Use Run workflow to generate fresh readings."
+              exit 1
+            fi
+
+            echo "Verified artifact $EXPECTED_NAME (ID $EXPECTED_ID)."
+            exit 0
+          done
+
+          echo "::error::Publication artifact metadata is still unavailable. Retry the deploy job later, or start a fresh workflow run."
+          exit 1
+
+      # Do not supply github-token to these probes: that switches lookup to REST.
+      # artifact-ids uses the same internal ListArtifacts service as deploy-pages
+      # and fails if the expected ID is absent. Retry only these read-only probes.
+      - name: Check deployment artifact availability (1 of 3)
+        id: artifact_probe_1
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact_id }}
+          path: ${{ runner.temp }}/pages-artifact-probe-1
+          merge-multiple: true
+
+      - name: Wait before second artifact check
+        if: steps.artifact_probe_1.outcome == 'failure'
+        run: sleep 20
+
+      - name: Check deployment artifact availability (2 of 3)
+        id: artifact_probe_2
+        if: steps.artifact_probe_1.outcome == 'failure'
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact_id }}
+          path: ${{ runner.temp }}/pages-artifact-probe-2
+          merge-multiple: true
+
+      - name: Wait before final artifact check
+        if: steps.artifact_probe_2.outcome == 'failure'
+        run: sleep 40
+
+      - name: Check deployment artifact availability (3 of 3)
+        id: artifact_probe_3
+        if: steps.artifact_probe_2.outcome == 'failure'
+        timeout-minutes: 2
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact_id }}
+          path: ${{ runner.temp }}/pages-artifact-probe-3
+          merge-multiple: true
 
       - name: Deploy
         id: deployment
+        # Never retry an uncertain deployment creation; only artifact reads above.
         uses: actions/deploy-pages@v4
+        with:
+          artifact_name: ${{ needs.build.outputs.artifact_name }}
