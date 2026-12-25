@@ -55,6 +55,7 @@ test("serves the daily reading page at the site root", async () => {
   assert.match(html, /id="add-home-button"/);
   assert.match(html, /id="share-friend-button"/);
   assert.match(html, /src="assets\/share-icon\.jpg"/);
+  assert.match(html, /id="share-friend-button"[\s\S]*id="prayer-mailbox-link"\s+href="https:\/\/pray\.cingaryee\.com\/"[\s\S]*src="assets\/prayer-mailbox-icon\.png"[\s\S]*<span>禱告信箱<\/span>[\s\S]*<footer>/);
   assert.match(
     html,
     /id="reflection"[\s\S]*class="add-home-area"[\s\S]*id="add-home-button"[\s\S]*id="share-friend-button"[\s\S]*<footer>/,
